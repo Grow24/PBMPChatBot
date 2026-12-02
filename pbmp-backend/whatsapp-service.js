@@ -1,6 +1,6 @@
 const express = require('express');
 const axios = require('axios');
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -2198,69 +2198,84 @@ async function saveBooking(bookingData) {
     }
 }
 
-const RETIRED_GEMINI_MODELS = new Set([
-    'gemini-2.5-flash',
-    'gemini-2.0-flash',
-    'gemini-3.6-flash'
-]);
+let lastAiError = null;
 
-function whatsappGeminiModels() {
-    const configured = String(process.env.GEMINI_MODEL || '').trim();
-    const models = [];
-    if (configured && !RETIRED_GEMINI_MODELS.has(configured)) models.push(configured);
-    if (!models.includes('gemini-3.5-flash-lite')) models.push('gemini-3.5-flash-lite');
-    return models;
+function postLocalChat(body, timeoutMs) {
+    const payload = JSON.stringify(body);
+    const port = Number(process.env.PORT || 3000);
+    return new Promise((resolve, reject) => {
+        const req = http.request({
+            host: '127.0.0.1',
+            port,
+            path: '/api/chat',
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload)
+            },
+            timeout: timeoutMs
+        }, (res) => {
+            const chunks = [];
+            res.on('data', (chunk) => chunks.push(chunk));
+            res.on('end', () => {
+                const raw = Buffer.concat(chunks).toString('utf8');
+                if (res.statusCode >= 400) {
+                    reject(new Error(`local chat ${res.statusCode}: ${raw.slice(0, 240)}`));
+                    return;
+                }
+                resolve(raw);
+            });
+        });
+        req.on('timeout', () => req.destroy(new Error('local chat timeout')));
+        req.on('error', reject);
+        req.write(payload);
+        req.end();
+    });
 }
 
-function whatsappChatHistory(conversationHistory, message) {
-    const history = (Array.isArray(conversationHistory) ? conversationHistory : [])
-        .filter((msg) => msg && msg.content && String(msg.content) !== String(message))
-        .slice(-8)
-        .map((msg) => ({
-            role: msg.role === 'user' ? 'user' : 'model',
-            parts: [{ text: String(msg.content) }]
-        }));
-    while (history.length && history[0].role !== 'user') history.shift();
-    const alternating = [];
-    for (const entry of history) {
-        if (alternating.length && alternating[alternating.length - 1].role === entry.role) {
-            alternating[alternating.length - 1] = entry;
-            continue;
+function parseChatStream(raw) {
+    let fullResponse = '';
+    for (const line of String(raw).split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('0:')) continue;
+        try {
+            fullResponse += JSON.parse(trimmed.slice(2));
+        } catch (error) {
+            // Ignore a partial stream line.
         }
-        alternating.push(entry);
     }
-    if (alternating.length && alternating[alternating.length - 1].role === 'user') alternating.pop();
-    return alternating;
+    return fullResponse.trim();
 }
 
 async function queryPBMP(message, conversationHistory) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-        console.error('❌ GEMINI_API_KEY missing for WhatsApp reply');
-        return 'I apologize, but I\'m having trouble connecting right now. Please try again in a moment.';
+    const messages = [];
+    if (Array.isArray(conversationHistory)) {
+        conversationHistory.forEach((msg) => {
+            if (!msg || !msg.content || String(msg.content) === String(message)) return;
+            messages.push({
+                role: msg.role === 'user' ? 'user' : 'model',
+                parts: [{ type: 'text', text: String(msg.content) }]
+            });
+        });
     }
+    messages.push({
+        role: 'user',
+        parts: [{ type: 'text', text: String(message || '') }]
+    });
 
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const history = whatsappChatHistory(conversationHistory, message);
-    let lastError = null;
-
-    for (const modelName of whatsappGeminiModels()) {
-        try {
-            const model = genAI.getGenerativeModel({
-                model: modelName,
-                systemInstruction: 'You are PBMP ChatBot for Grow24.ai. Reply briefly and clearly about PBMP, Grow24.ai, and data science. Answer greetings in a friendly way and offer help.'
-            }, { timeout: 25000 });
-            const chat = model.startChat({ history });
-            const result = await chat.sendMessage(String(message || ''));
-            const text = result?.response?.text?.() || '';
-            if (text.trim()) return text.trim();
-        } catch (error) {
-            lastError = error;
-            console.error(`❌ WhatsApp Gemini ${modelName} failed:`, error.message);
+    try {
+        const raw = await postLocalChat({ messages }, 60000);
+        const text = parseChatStream(raw);
+        if (text) {
+            lastAiError = null;
+            return text;
         }
+        lastAiError = 'empty local chat response';
+    } catch (error) {
+        lastAiError = error.message;
+        console.error('❌ Local chat call failed:', error.message);
     }
 
-    console.error('❌ Error querying PBMP:', lastError?.message || 'empty response');
     return 'I apologize, but I\'m having trouble connecting right now. Please try again in a moment.';
 }
 
@@ -2982,6 +2997,7 @@ router.get('/status', (req, res) => {
     const optedOutCount = [...consentByPhone.values()].filter((c) => c.optedOut).length;
     res.json({
         status: 'active',
+        lastAiError,
         activeSessions: sessions.size,
         idempotency: {
             trackedIds: processedMessageIds.size,
