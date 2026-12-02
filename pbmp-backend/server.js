@@ -97,7 +97,7 @@ if (!GEMINI_API_KEY) {
 // Initialize Gemini
 const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
 // Override via Zeabur Variable: GEMINI_MODEL=gemini-2.5-flash
-const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const generationConfig = {
   temperature: 0.6,        // Controls randomness (0.0-1.0, lower = more focused)
   topP: 0.90,              // Nucleus sampling (0.0-1.0)
@@ -110,7 +110,7 @@ const model = genAI.getGenerativeModel({
   model: GEMINI_MODEL,
   generationConfig,
 }, geminiRequestOptions);
-const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash';
+const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 const fallbackModel = GEMINI_MODEL === FALLBACK_GEMINI_MODEL
   ? null
   : genAI.getGenerativeModel({
