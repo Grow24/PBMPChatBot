@@ -19,7 +19,8 @@ router.use((req, res, next) => {
 const WAPI_URL = process.env.WAPI_URL;
 const WAPI_VENDOR_UID = process.env.WAPI_VENDOR_UID;
 const WAPI_TOKEN = process.env.WAPI_TOKEN;
-const PBMP_API_URL = process.env.PBMP_API_URL || `http://localhost:${process.env.PORT || 3000}/api/chat`;
+// Always call this same process. The public Coolify URL is not reachable from inside the container.
+const PBMP_API_URL = `http://127.0.0.1:${process.env.PORT || 3000}/api/chat`;
 const WAPI_SEND_MESSAGE_PATH = process.env.WAPI_SEND_MESSAGE_PATH || 'contact/send-message';
 // Official WAPI docs paths (verified 2026-08-03)
 const WAPI_SEND_MEDIA_PATH = process.env.WAPI_SEND_MEDIA_PATH || 'contact/send-media-message';
@@ -2220,7 +2221,7 @@ async function queryPBMP(message, conversationHistory) {
             {
                 headers: { 'Content-Type': 'application/json' },
                 responseType: 'text',
-                timeout: 30000
+                timeout: 45000
             }
         );
 

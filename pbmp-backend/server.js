@@ -98,16 +98,33 @@ if (!GEMINI_API_KEY) {
 const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
 // Override via Zeabur Variable: GEMINI_MODEL=gemini-2.5-flash
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const generationConfig = {
+  temperature: 0.6,        // Controls randomness (0.0-1.0, lower = more focused)
+  topP: 0.90,              // Nucleus sampling (0.0-1.0)
+  topK: 35,                // Top-K sampling (1-40)
+  maxOutputTokens: 1024,   // Maximum response length
+  candidateCount: 1        // Number of response candidates
+};
+const geminiRequestOptions = { timeout: 20000 };
 const model = genAI.getGenerativeModel({
   model: GEMINI_MODEL,
-  generationConfig: {
-    temperature: 0.6,        // Controls randomness (0.0-1.0, lower = more focused)
-    topP: 0.90,              // Nucleus sampling (0.0-1.0)
-    topK: 35,                // Top-K sampling (1-40)
-    maxOutputTokens: 1024,   // Maximum response length
-    candidateCount: 1        // Number of response candidates
-  }
-});
+  generationConfig,
+}, geminiRequestOptions);
+const FALLBACK_GEMINI_MODEL = 'gemini-2.5-flash';
+const fallbackModel = GEMINI_MODEL === FALLBACK_GEMINI_MODEL
+  ? null
+  : genAI.getGenerativeModel({
+    model: FALLBACK_GEMINI_MODEL,
+    generationConfig,
+  }, geminiRequestOptions);
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 // Initialize embeddings
 const embeddings = new GoogleGenerativeAIEmbeddings({
@@ -323,20 +340,25 @@ app.post('/api/chat', async (req, res) => {
     const cycleType = detectCycleQuestion(messageText);
     console.log(`🔍 Cycle detection: "${messageText}" → ${cycleType || 'none'}`);
 
-    // Generate embedding
-    const embedding = await embeddings.embedQuery(messageText);
+    // Knowledge lookup must not block a reply if Google embeddings or Astra stall.
+    let embedding = null;
+    try {
+      embedding = await withTimeout(embeddings.embedQuery(messageText), 8000, 'Embedding');
+    } catch (embedError) {
+      console.warn('⚠️  Embedding skipped:', embedError.message);
+    }
 
     // Query AstraDB for context
     let docContext = '';
     let documents = []; // Initialize to avoid undefined reference
-    if (db) {
+    if (db && embedding) {
       try {
         const collection = await db.collection(PBMP_ASTRA_DB_COLLECTION || 'pbmp_chat');
         const cursor = collection.find(null, {
           sort: { $vector: embedding },
           limit: 5,
         });
-        documents = await cursor.toArray();
+        documents = await withTimeout(cursor.toArray(), 8000, 'AstraDB');
 
         // Filter by similarity if available, otherwise use all documents
         const relevantDocs = documents.filter(doc => {
@@ -454,17 +476,21 @@ IMPORTANT:
     }
     conversationHistory = trimmedHistory;
 
-    // Generate response
+    // Generate response. A bad GEMINI_MODEL name must not leave the request hanging.
     console.log('🤖 Generating response...');
-    const chat = model.startChat({
-      history: [
-        { role: 'user', parts: [{ text: systemPrompt }] },
-        { role: 'model', parts: [{ text: 'Hello! I\'m PBMP ChatBot from Grow24.ai, and I\'m excited to help you learn about PBMP (Personal & Business Management Platform). I\'m here to answer your questions, share information, and help you discover how PBMP can transform your business and personal management. How can I assist you today?' }] },
-        ...conversationHistory
-      ],
-    });
-
-    const result = await chat.sendMessageStream(messageText);
+    const history = [
+      { role: 'user', parts: [{ text: systemPrompt }] },
+      { role: 'model', parts: [{ text: 'Hello! I\'m PBMP ChatBot from Grow24.ai, and I\'m excited to help you learn about PBMP (Personal & Business Management Platform). I\'m here to answer your questions, share information, and help you discover how PBMP can transform your business and personal management. How can I assist you today?' }] },
+      ...conversationHistory
+    ];
+    let result;
+    try {
+      result = await model.startChat({ history }).sendMessageStream(messageText);
+    } catch (modelError) {
+      if (!fallbackModel) throw modelError;
+      console.warn(`⚠️  ${GEMINI_MODEL} failed (${modelError.message}). Retrying ${FALLBACK_GEMINI_MODEL}.`);
+      result = await fallbackModel.startChat({ history }).sendMessageStream(messageText);
+    }
 
     // Set headers for streaming
     res.setHeader('Content-Type', 'text/event-stream');
