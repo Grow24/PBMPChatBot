@@ -46,11 +46,17 @@ const STATUS_HISTORY_LIMIT = Number(process.env.WHATSAPP_STATUS_HISTORY_LIMIT ||
 const CUSTOMER_CARE_WINDOW_MS = Number(process.env.WHATSAPP_CUSTOMER_CARE_WINDOW_MS || 24 * 60 * 60 * 1000);
 const ENFORCE_CUSTOMER_CARE_WINDOW = String(process.env.WHATSAPP_ENFORCE_WINDOW || 'true').toLowerCase() !== 'false';
 const WHATSAPP_WEBSITE_URL = process.env.WHATSAPP_WEBSITE_URL || 'https://grow24.ai';
-const WHATSAPP_BOOKING_FORM_URL = process.env.WHATSAPP_BOOKING_FORM_URL
-  || 'https://pbmpchatbotbackend.zeabur.app/forms/booking.html';
-const WHATSAPP_SUPPORT_FORM_URL = process.env.WHATSAPP_SUPPORT_FORM_URL
-  || process.env.WHATSAPP_BOOKING_FORM_URL
-  || 'https://pbmpchatbotbackend.zeabur.app/forms/support.html';
+
+function publicSiteLink(url) {
+    const value = String(url || '').trim();
+    if (!value || /sslip\.io|zeabur\.app/i.test(value)) return 'https://grow24.ai';
+    return value;
+}
+
+const WHATSAPP_BOOKING_FORM_URL = publicSiteLink(process.env.WHATSAPP_BOOKING_FORM_URL);
+const WHATSAPP_SUPPORT_FORM_URL = publicSiteLink(
+    process.env.WHATSAPP_SUPPORT_FORM_URL || process.env.WHATSAPP_BOOKING_FORM_URL
+);
 const WHATSAPP_HANDOFF_WEBHOOK = process.env.WHATSAPP_HANDOFF_WEBHOOK || '';
 const WHATSAPP_HANDOFF_NOTIFY_EMAIL = process.env.WHATSAPP_HANDOFF_NOTIFY_EMAIL || '';
 // Voice call = click-to-call + callback request (WAPI has no WhatsApp Calling API)
@@ -2732,7 +2738,7 @@ router.post('/webhook', async (req, res) => {
                 await sendWhatsAppMessage(
                     phoneNumber,
                     '📅 *Great! Let\'s book a meeting.*\n\n' +
-                    `Prefer the website form? ${WHATSAPP_BOOKING_FORM_URL}\n\n` +
+                    `Website: ${WHATSAPP_WEBSITE_URL}\n\n` +
                     'Or continue here — first, what\'s your name?',
                     replyOpts
                 );
@@ -2896,7 +2902,7 @@ router.post('/webhook', async (req, res) => {
             await sendWhatsAppMessage(
                 phoneNumber,
                 '📅 *Great! Let\'s book a meeting.*\n\n' +
-                `Prefer the website form? ${WHATSAPP_BOOKING_FORM_URL}\n\n` +
+                `Website: ${WHATSAPP_WEBSITE_URL}\n\n` +
                 'Or continue here — first, what\'s your name?',
                 replyOpts
             );
